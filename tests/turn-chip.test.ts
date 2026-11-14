@@ -1,7 +1,7 @@
 import { expect, test } from './kit'
 
 import type { Step, Turn } from '../types'
-import { CHIP_FILES, chipFor, chipText, matchesReply, normReply } from '../hooks/turn-chip'
+import { CHIP_FILES, chipFor, chipText, chipView, matchesReply, normReply } from '../hooks/turn-chip'
 
 function step(path: string, add: number, del: number, status: Step['status'] = 'ok'): Step {
   return { id: `s${Math.random()}`, path: `c:/p/${path}`, rel: path, tool: 'Edit', note: '', status, line: 1, add, del, diff: [], at: 1 }
@@ -48,4 +48,18 @@ test('matchesReply: the answer ends with the drawn block, line endings and edges
   expect(matchesReply('All green.', '')).toBe(false)
   expect(matchesReply('', 'x')).toBe(false)
   expect(normReply(' a\r\nb ')).toBe('a\nb')
+})
+
+test('chipView: a file of the turn opens the turn on its first edit, counted as History counts the turn', () => {
+  const t = { ...turn([step('a.ts', 1, 0), step('b.ts', 1, 0), step('a.ts', 1, 0)]), id: 't2' }
+  expect(chipView([t], 't2', 'c:/p/b.ts', [])).toEqual({ turn: 't2', file: null, step: 1 })
+  // History leaves out the steps on files git ignores, so b.ts is the turn's first step there.
+  expect(chipView([t], 't2', 'C:/P/b.ts', ['c:/p/a.ts'])).toEqual({ turn: 't2', file: null, step: 0 })
+})
+
+test('chipView: a file git ignores opens on its own, on this turn\'s first edit of it', () => {
+  const t1 = { ...turn([step('notes.md', 1, 0)]), id: 't1' }
+  const t2 = { ...turn([step('a.ts', 1, 0), step('notes.md', 1, 0), step('notes.md', 1, 0)]), id: 't2' }
+  // notes.md has three edits across both turns: t2's first is the second of them.
+  expect(chipView([t1, t2], 't2', 'c:/p/notes.md', ['c:/p/notes.md'])).toEqual({ turn: 't2', file: 'c:/p/notes.md', step: 1 })
 })

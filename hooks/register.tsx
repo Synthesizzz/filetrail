@@ -14,7 +14,7 @@ import { blockedOf, callText } from './blocked'
 import { coveredBy, guardReason, mentionedGuard, toggled, writtenPath } from './guard'
 import { addOutside, canonical, isOutside, isWithin } from './outside'
 import { findRefs, refLabel } from './refs'
-import { chipFor, chipText, matchesReply, normReply } from './turn-chip'
+import { chipFor, chipText, chipView, matchesReply, normReply } from './turn-chip'
 import { changedAfter, hashText, readBlob, restoreStateOf, saveBlob, snapKey } from './snapshots'
 import type { RestoreHold } from './snapshots'
 import { grepArgv, MIN_QUERY, parseGrep } from './grep'
@@ -1171,10 +1171,10 @@ const HAND_OVER_MS = 200
  * Escape closing it. The band's offer goes first: a pane only takes the keys while
  * nothing else holds them, and a pressed band button does (Replay Theater found this).
  */
-async function openReplay($: EngineInterface, turnId: string, step = 0) {
+async function openReplay($: EngineInterface, turnId: string, step = 0, file: string | null = null) {
   await update($, hint, () => null)
   await update($, tab, () => 'history')
-  await update($, view, () => ({ turn: turnId, file: null, step }))
+  await update($, view, () => ({ turn: turnId, file, step }))
   await $.clock.sleep(HAND_OVER_MS)
   return openPane($, true, true)
 }
@@ -1771,8 +1771,10 @@ export const register: Register = on => {
           <Box key="chip" flexDirection="row" flexWrap="wrap" gap={1}>
             <Text color="claude">{chipText(chip)}</Text>
             {chip.files.map(f => (
-              <Button key={`chip-${f.rel.toLowerCase()}`} label={splitPath(f.rel).name} plain dimColor onPress={() => fire($, 'opening a file of the turn', () =>
-                openReplay($, chip.turn, Math.max(0, ended.steps.findIndex(s => s.path.toLowerCase() === f.path.toLowerCase()))))} />
+              <Button key={`chip-${f.rel.toLowerCase()}`} label={splitPath(f.rel).name} plain dimColor onPress={() => fire($, 'opening a file of the turn', async () => {
+                const at = chipView(await shownTurns($), chip.turn, f.path, await read($, ignored))
+                await openReplay($, chip.turn, at.step, at.file)
+              })} />
             ))}
             {chip.more > 0 && <Text dimColor>+{chip.more} more</Text>}
             <Button key="chip-replay" label="Replay" plain onPress={() => fire($, 'replaying', () => openReplay($, chip.turn))} />

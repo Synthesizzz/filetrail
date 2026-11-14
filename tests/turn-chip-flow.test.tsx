@@ -94,3 +94,22 @@ test('a reply that names a file with a line and ends a turn gets its links and i
   expect(keys).toEqual(['ref-src/a.ts:1', 'chip-src/a.ts', 'chip-src/b.ts', 'chip-replay'])
   await ui.unmount()
 })
+
+test('pressing a file git ignores opens that file in History, and the files after it keep their place', async ($, on) => {
+  const w = world(on, { files: FILES, git: { top: 'C:/work/demo', status: '', numstat: '', ignored: 'src/a.ts\n' } } as any)
+  await $.session.start(START)
+  await w.clock.settle()
+  await editTurn($, w.clock, 't1', 'All done.')
+  const ui = await mount($, 'm1', 'All done.')
+  // History shows t1 without a.ts, so b.ts is its first step.
+  await ui.press({ key: 'chip-src/b.ts' })
+  await w.clock.settle()
+  expect(w.states.view?.at(-1)).toMatchObject({ file: null, step: 0 })
+  // a.ts is not in the turn as History shows it: it opens on its own, on t1's first edit of it.
+  await ui.press({ key: 'chip-src/a.ts' })
+  await w.clock.settle()
+  const last = w.states.view?.at(-1) as any
+  expect(last).toMatchObject({ turn: 't1', step: 0 })
+  expect(String(last?.file).toLowerCase().split(String.fromCharCode(92)).join('/')).toBe('c:/work/demo/src/a.ts')
+  await ui.unmount()
+})
