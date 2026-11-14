@@ -53,7 +53,22 @@ export type Turn = {
   blocked?: Blocked[]
   /** The folder the turn was brought from (/trail bring); absent for a turn made here. */
   from?: string
+  /** The turn's last visible answer, trimmed, line endings `\n`: how the reply it ends with is found. */
+  reply?: string
+  /**
+   * Per file the turn edited (key: lower-cased path), the git blob holding its text before the
+   * turn's first edit of it; null when the turn created the file. Absent outside a repo.
+   */
+  snaps?: Record<string, string | null>
+  /** Per file the turn edited (key as `snaps`), a hash of its text after the turn's last edit of it. */
+  after?: Record<string, string>
 }
+
+/** One file of a turn's chip: its path, relative path and the lines its steps added and removed. */
+export type ChipFile = { path: string; rel: string; add: number; del: number }
+
+/** The row under a turn's last reply: the files it changed (the first few), how many in all, and its lines. */
+export type Chip = { turn: string; files: ChipFile[]; more: number; count: number; add: number; del: number }
 
 /**
  * History brought from another folder: its key and folder, when, and the turns on show here.
@@ -243,6 +258,8 @@ declare module 'claude-code' {
       last: { path: string; tone: Tone; at?: number } | null
       /** What the band above the prompt offers to replay; null once replayed or before any edit. */
       hint: Hint | null
+      /** A restore asked for in History and held: the turn and file (lower-cased), why, and whether Restore anyway can go on. */
+      restoring: { turn: string; key: string; kind: 'confirm' | 'gone'; note: string } | null
       /** The turn running now, while it has edits: shown as "Now" on the timeline until it is saved. */
       live: Turn | null
       /** Other folders with stored history (case-folded path, last use, bytes), named under an empty History. */
