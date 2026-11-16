@@ -38,13 +38,15 @@ export type WorldOptions = {
   agents?: { id: string; type: string; description: string; status: string; parentId?: string }[]
   /** What a command other than git ends with, by its argv: an exit code and what it wrote to stderr (the default: 0 and nothing). */
   exits?: (argv: string[]) => { exitCode: number; stderr?: string } | undefined
+  /** While this says yes, opening a pane is refused as the engine does with no surface attached. */
+  noSurface?: () => boolean
   /** What a content search (`git grep` or `grep`) answers, by its argv; undefined lets the command fall through as it would without this. */
   grep?: (argv: string[]) => { stdout: string; exitCode?: number } | undefined
 }
 
 const key = (p: string) => p.split('\\').join('/').replace(/\/+$/, '').toLowerCase()
 
-export function world(on: any, { files = {}, stored = {}, now = 1_800_000_000_000, dirs = {}, git, env = {}, onBash, unreadable = [], images = {}, refuse = [], unreadableKeys = [], agents = [], exits, grep }: WorldOptions = {}) {
+export function world(on: any, { files = {}, stored = {}, now = 1_800_000_000_000, dirs = {}, git, env = {}, onBash, unreadable = [], images = {}, refuse = [], unreadableKeys = [], agents = [], exits, grep, noSurface }: WorldOptions = {}) {
   mock.env(on, env)
   // A subagent starts: the engine answers its id, as it did on a real one (`ag1`, `ag2`, ...),
   // and the model it runs on (the one the spawn asked for, else the session's).
@@ -82,7 +84,12 @@ export function world(on: any, { files = {}, stored = {}, now = 1_800_000_000_00
   on('turn.complete', (_$: any, e: any) => ({ text: e.text }))
   on('command.register', () => ({ value: undefined }))
   const opens: unknown[] = []
-  on('ui.open', (_$: any, e: any) => { opens.push(e); return { value: { isPlaced: true } } })
+  on('ui.open', (_$: any, e: any) => {
+    if (noSurface?.()) return { deny: 'no-surface: no surface is attached ($.session.surfaces() is empty)' }
+    opens.push(e)
+    return { value: { isPlaced: true } }
+  })
+  on('session.attach', (_$: any, e: any) => ({ clientId: e.clientId }))
   const closes: unknown[] = []
   on('ui.close', (_$: any, e: any) => { closes.push(e); return { value: undefined } })
   on('fs.exists', (_$: any, e: any) => ({ value: e.path in files || e.path in images }))

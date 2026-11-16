@@ -146,6 +146,8 @@ function withLive(turns: readonly Turn[], now: Turn | null): readonly Turn[] {
 
 // The project whose history this session records: the cwd at session start.
 let root = ''
+/** The pane's open at start was refused for want of a surface: open it when one attaches. */
+let openOnAttach = false
 // How far up History records edits: the repo's top, or the cwd when it is not a repo.
 let bound = ''
 // The repo's common git dir (absolute), the same in every worktree of it; undefined outside git.
@@ -1364,6 +1366,15 @@ async function refreshPreview($: EngineInterface, path: string): Promise<void> {
 }
 
 export const register: Register = on => {
+  on('session.attach', async ($, e, next) => {
+    const r = await next(e)
+    if (openOnAttach) {
+      openOnAttach = false
+      await openPane($).catch(err => $.ui.log(`filetrail: the pane did not open: ${String(err)}`))
+    }
+    return r
+  })
+
   on('session.start', async ($, e, next) => {
     const r = await next(e)
     await $.command.register({ name: 'trail', description: 'Show the filetrail pane (file tree, edit history and helpers); args: agents, replay, export, bring, unbring, clear' })
@@ -1387,7 +1398,13 @@ export const register: Register = on => {
     if (typeof rows === 'number') await update($, files, f => ({ ...f, touchedRows: rows }))
     await listDir($, root)
     scheduleGit($)
-    void openPane($)
+    // After /reload-plugins the desktop starts the session before it attaches: with no
+    // surface the open is refused, so it waits for the first client that attaches.
+    openOnAttach = false
+    void openPane($).catch(err => {
+      if (String(err).includes('no-surface')) openOnAttach = true
+      else $.ui.log(`filetrail: the pane did not open: ${String(err)}`)
+    })
     return r
   }).catch(async ($, e, next) => {
     $.ui.log(`filetrail: session.start failed: ${String(next.error)}`)
