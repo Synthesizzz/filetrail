@@ -14,12 +14,15 @@ import { blockedOf, callText } from './blocked'
 import { coveredBy, guardReason, mentionedGuard, toggled, writtenPath } from './guard'
 import { addOutside, canonical, isOutside, isWithin } from './outside'
 import { findRefs, refLabel } from './refs'
+import { chipFor, chipText, chipView, matchesReply, normReply } from './turn-chip'
+import { changedAfter, hashText, readBlob, restoreStateOf, saveBlob, snapKey } from './snapshots'
+import type { RestoreHold } from './snapshots'
 import { grepArgv, MIN_QUERY, parseGrep } from './grep'
 import type { GrepResult } from './grep'
 import { judge, MAX_WATCH_CHARS, namedFiles, snapshot } from './shell-change'
 import type { Snapshot } from './shell-change'
 import { dimensionsOf, formatBytes, imageKind, imageSvg, MAX_DRAW_BYTES } from './image'
-import { formatAt } from './paths'
+import { formatAt, splitPath } from './paths'
 import type { ImageKind } from './image'
 import { checksum, judgeStale, remember, staleLabel } from './stale'
 import type { ReadRecord } from './stale'
@@ -35,7 +38,7 @@ import { gitActionsOf, makesRepo, MAX_ACTIONS } from './git-actions'
 import { NO_SVG } from './octicons'
 import { isMarkdown, pageOf, pageText, PAGE_LINES, refusal } from './preview'
 import {
-  addTurn, byteSize, BUDGET_BYTES, changeStep, deleteStep, EDIT_TOOLS, firstLine, INDEX_KEY, MAX_TURNS, normPath, outcomeOf, planBudget,
+  addTurn, byteSize, BUDGET_BYTES, changeStep, deleteStep, EDIT_TOOLS, firstLine, INDEX_KEY, MAX_TURNS, normPath, outcomeOf, planBudget, restoreStep,
   bringCandidates, isInside, keepSplit, linkKey, mergeTurns, projectKey, relTo, stepsFor, trimTurnsToBytes, unbringSplit,
 } from './history'
 import type { BringLink, EditCall, Elsewhere, StoreIndex } from './history'
@@ -47,6 +50,7 @@ export const PANE = 'filetrail'
 
 const tab = atom({ plugin: 'filetrail', key: 'tab' } as const, 'files' as Tab)
 const history = atom({ plugin: 'filetrail', key: 'history' } as const, [] as Turn[])
+const restoring = atom({ plugin: 'filetrail', key: 'restoring' } as const, null as RestoreHold | null)
 const view = atom({ plugin: 'filetrail', key: 'view' } as const, TIMELINE as HistoryView)
 const listing = atom({ plugin: 'filetrail', key: 'listing' } as const, {} as Record<string, Entry[]>)
 const git = atom({ plugin: 'filetrail', key: 'git' } as const, null as GitInfo | null)
@@ -152,6 +156,26 @@ let askedTop: { top: string | null } | null = null
 let lastListed: string[] = []
 // The main-loop turn running now; its steps reach the store when it completes.
 let pending: Turn | null = null
+
+/** Reply blocks found to end a turn, by the block's id (the message's): the turn's id. Rebuilt by text after a reload. */
+const repliedBy = new Map<string, string>()
+
+/**
+ * The turn a drawn reply block ends: the one it was found for before, else the newest turn whose
+ * answer ends with the block's text and no other block has. Brought turns are another folder's replies.
+ */
+function turnOfReply(turns: readonly Turn[], blockId: string, text: string): Turn | undefined {
+  const known = repliedBy.get(blockId)
+  if (known) return turns.find(t => t.id === known)
+  const taken = new Set(repliedBy.values())
+  for (let k = turns.length - 1; k >= 0; k--) {
+    const t = turns[k]!
+    if (t.from || !t.reply || taken.has(t.id) || !matchesReply(t.reply, text)) continue
+    repliedBy.set(blockId, t.id)
+    return t
+  }
+  return undefined
+}
 let callCount = 0
 /** Keeps two git actions started in the same millisecond apart. */
 let gitCount = 0
@@ -890,6 +914,62 @@ async function saveTurn($: EngineInterface, turn: Turn) {
   await writeOwn($, addTurn(Array.isArray(stored) ? (stored as Turn[]) : [], turn, MAX_TURNS))
 }
 
+/**
+ * Keeps the file's text before the turn's first edit of it as a git blob: its id in the turn's
+ * `snaps`, null for a file the turn creates, '' when git could not keep it (no Restore then;
+ * a later edit in the turn must not take its place, as the text would be the turn's own).
+ */
+async function keepBefore($: EngineInterface, turn: Turn, path: string, before: string | null) {
+  const key = snapKey(path)
+  const snaps = (turn.snaps ??= {})
+  if (key in snaps) return
+  snaps[key] = ''
+  snaps[key] = before === null ? null : (await saveBlob($, before, root)) ?? ''
+}
+
+/** Files put back from History since the last prompt: a line each tells Claude, on the next prompt, to read them again. */
+let restoredNotes: string[] = []
+
+/**
+ * Puts a file back as it was before a turn. Held instead, with a note, when the file is not as the
+ * turn left it (unless `sure`) or git no longer has the copy. The text replaced is kept in a turn
+ * of its own ("restored by you"), so the restore can itself be undone; Claude hears of it on the
+ * next prompt. Not while Claude works, or on a brought turn.
+ */
+async function restoreFile($: EngineInterface, turnId: string, path: string, sure: boolean): Promise<void> {
+  if (pending || (await read($, working))) return
+  const turns = await read($, history)
+  const turn = turns.find(t => t.id === turnId)
+  const key = snapKey(path)
+  const sha = turn?.snaps?.[key]
+  if (!turn || turn.from || !sha) return
+  const current = (await $.fs.exists(path)) ? String(await $.fs.read(path)) : null
+  if (!sure) {
+    const why = changedAfter(turns, turn, path, current)
+    if (why) return void (await update($, restoring, () => ({ turn: turnId, key, kind: 'confirm', note: why })))
+  }
+  const text = await readBlob($, sha, root)
+  if (text === null) return void (await update($, restoring, () => ({ turn: turnId, key, kind: 'gone', note: 'Git no longer keeps the copy of this file from before this turn.' })))
+  const replaced = current === null ? null : (await saveBlob($, current, root)) ?? ''
+  await $.fs.write(path, text)
+  const at = await $.clock.now()
+  const back: Turn = {
+    id: `t${at}`, at, prompt: 'restored by you',
+    steps: [restoreStep(path, root, current, text, turn.prompt || stamp(turn.at), at, `t${at}.0`, bound || root)],
+    snaps: { [key]: replaced }, after: { [key]: hashText(text) },
+  }
+  await saveTurn($, back)
+  await update($, restoring, () => null)
+  restoredNotes.push(`filetrail: ${relTo(root, path)} was restored by the person to its text before the turn "${firstLine(turn.prompt || stamp(turn.at), 80)}"; read it again before editing it.`)
+  await update($, view, v => ({ ...v, turn: back.id, file: null, step: 0 }))
+  $.ui.toast(`filetrail: ${relTo(root, path)} restored. The step "restored by you" in History puts it back again.`)
+  const dir = lower(parentOf(path))
+  if (dir in (await read($, listing))) await listDir($, parentOf(path))
+  scheduleGit($)
+  await refreshPreview($, path).catch(() => undefined)
+  await refreshStale($).catch(() => undefined)
+}
+
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`
 
 /** The folders that have History, numbered as /trail bring takes them, this repo's first. */
@@ -1091,10 +1171,10 @@ const HAND_OVER_MS = 200
  * Escape closing it. The band's offer goes first: a pane only takes the keys while
  * nothing else holds them, and a pressed band button does (Replay Theater found this).
  */
-async function openReplay($: EngineInterface, turnId: string) {
+async function openReplay($: EngineInterface, turnId: string, step = 0, file: string | null = null) {
   await update($, hint, () => null)
   await update($, tab, () => 'history')
-  await update($, view, () => ({ turn: turnId, file: null, step: 0 }))
+  await update($, view, () => ({ turn: turnId, file, step }))
   await $.clock.sleep(HAND_OVER_MS)
   return openPane($, true, true)
 }
@@ -1471,12 +1551,20 @@ export const register: Register = on => {
       steps = stepsFor(call, before, root, at, `${pending.id}.${callCount++}`, bound || root)
       pending.steps.push(...steps)
       if (steps.length) await showLive($)
+      // The file as it was before the turn first touched it, for History's Restore.
+      if (steps[0] && repoDir) await keepBefore($, pending, steps[0].path, before).catch(err => $.ui.log(`filetrail: no copy kept for Restore: ${String(err)}`))
     } catch (err) {
       $.ui.log(`filetrail: an edit was not recorded: ${String(err)}`)
     }
     const r = await next(e)
     const status = outcomeOf(r)
     for (const s of steps) s.status = status
+    // How the edit left the file, to tell later whether something changed it since.
+    if (status === 'ok' && steps[0] && pending?.snaps && snapKey(steps[0].path) in pending.snaps) {
+      const path = steps[0].path
+      const turnNow = pending
+      await $.fs.read(path).then(t => { (turnNow.after ??= {})[snapKey(path)] = hashText(String(t)) }).catch(() => undefined)
+    }
     await recordBlocked($, e, r).catch(err => $.ui.log(`filetrail: a blocked call was not recorded: ${String(err)}`))
     if (status !== 'ok') await flashError($, `${e.tool} ${status}`, '', fileName(e)).catch(() => undefined)
     if (steps.length) await showLive($).catch(err => $.ui.log(`filetrail: the live turn did not update: ${String(err)}`))
@@ -1505,6 +1593,8 @@ export const register: Register = on => {
     }
     const turn = pending
     pending = null
+    // The answer finds the reply the turn ends with, where its chip goes.
+    if (turn && normReply(e.answer ?? '')) turn.reply = normReply(e.answer)
     await update($, working, () => false)
     // Deletions the refresh below finds were Claude's, and go in this turn.
     turnEndedAt = await $.clock.now()
@@ -1547,9 +1637,12 @@ export const register: Register = on => {
         break
       }
     }
+    // Files the person restored from History since: Claude reads them again before editing.
+    const notes = restoredNotes
+    restoredNotes = []
     const selected = (await read($, files)).selected
-    if (!selected) return next(e)
-    return next({ ...e, context: [...(e.context ?? []), contextLine(root, selected)] })
+    if (!selected && !notes.length) return next(e)
+    return next({ ...e, context: [...(e.context ?? []), ...notes, ...(selected ? [contextLine(root, selected)] : [])] })
   }).catch(async ($, e, next) => {
     $.ui.log(`filetrail: prompt.submit failed: ${String(next.error)}`)
     return next.called ? undefined : next(e)
@@ -1636,10 +1729,16 @@ export const register: Register = on => {
   // Under a reply that names a file with a line (`src/a.ts:12`, `src/a.ts#L12-L20`) there is a
   // link for each file of the project that exists; pressing one shows the file in the pane on the
   // page holding the line. The reply itself is the engine's own drawing, untouched above them.
+  // Under the reply that ends a turn which changed files there is its chip: files and lines, a
+  // button per file that opens the turn in History on that file's first edit, and Replay.
   on('ui.render', { component: 'AssistantMessage' }, async ($, e, next) => {
     if (e.props.isSummary) return next(e)
+    // Read before any return: the turn is saved after its last reply is first drawn, and the save redraws this.
+    const turns = await read($, history)
+    const ended = root ? turnOfReply(turns, e.requestId, e.props.text) : undefined
+    const chip = ended ? chipFor(ended) : null
     const refs = findRefs(e.props.text)
-    if (refs.length === 0 || !root) return next(e)
+    if ((refs.length === 0 && !chip) || !root) return next(e)
     const beneath = await next(e)
     const seen = new Set<string>()
     const shown: { key: string; label: string; path: string; line: number }[] = []
@@ -1651,27 +1750,50 @@ export const register: Register = on => {
       const rel = relTo(root, path)
       shown.push({ key: `ref-${rel.toLowerCase()}:${ref.line}${ref.end !== undefined ? `-${ref.end}` : ''}`, label: refLabel({ ...ref, path: rel }), path, line: ref.line })
     }
-    if (shown.length === 0) return beneath
+    if (shown.length === 0 && !chip) return beneath
     const { Box, Text, Button } = $.ui.resolve(e)
     return (
       <Box flexDirection="column">
         {beneath}
-        <Box key="refs" flexDirection="row" flexWrap="wrap" gap={1}>
-          <Text dimColor>↳</Text>
-          {shown.map(r => (
-            <Button key={r.key} label={r.label} plain dimColor onPress={() => fire($, 'opening a file reference', async () => {
-              await update($, tab, () => 'files')
-              await loadPreview($, r.path, pageOf(r.line))
-              await openPane($)
-            })} />
-          ))}
-        </Box>
+        {shown.length > 0 && (
+          <Box key="refs" flexDirection="row" flexWrap="wrap" gap={1}>
+            <Text dimColor>↳</Text>
+            {shown.map(r => (
+              <Button key={r.key} label={r.label} plain dimColor onPress={() => fire($, 'opening a file reference', async () => {
+                await update($, tab, () => 'files')
+                await loadPreview($, r.path, pageOf(r.line))
+                await openPane($)
+              })} />
+            ))}
+          </Box>
+        )}
+        {chip && ended && (
+          <Box key="chip" flexDirection="row" flexWrap="wrap" gap={1}>
+            <Text color="claude">{chipText(chip)}</Text>
+            {chip.files.map(f => (
+              <Button key={`chip-${f.rel.toLowerCase()}`} label={splitPath(f.rel).name} plain dimColor onPress={() => fire($, 'opening a file of the turn', async () => {
+                const at = chipView(await shownTurns($), chip.turn, f.path, await read($, ignored))
+                await openReplay($, chip.turn, at.step, at.file)
+              })} />
+            ))}
+            {chip.more > 0 && <Text dimColor>+{chip.more} more</Text>}
+            <Button key="chip-replay" label="Replay" plain onPress={() => fire($, 'replaying', () => openReplay($, chip.turn))} />
+          </Box>
+        )}
       </Box>
     )
   }).catch(async ($, e, next) => {
     // Never take the reply away: the engine's own drawing, with a line saying why the links are missing.
     $.ui.log(`filetrail: reply links failed: ${String(next.error)}`)
-    return next.called ? undefined : next(e)
+    if (next.called) return undefined
+    const beneath = await next(e)
+    try {
+      const { Box, Text } = $.ui.resolve(e)
+      const reason = next.error instanceof Error ? next.error.message : String(next.error)
+      return <Box flexDirection="column">{beneath}<Text dimColor>filetrail could not draw this reply's links: {reason}</Text></Box>
+    } catch {
+      return beneath
+    }
   })
 
   // A tree row is a Client (hooks/row.tsx) so its colours paint on the desktop; its press
@@ -1714,6 +1836,9 @@ export const register: Register = on => {
     const { Box, Text, Button } = els
     const current = await read($, tab)
     const running = await read($, live)
+    // Read while drawing, so a held restore or the end of a turn redraws the History tab.
+    const held = await read($, restoring)
+    const busy = !!running || (await read($, working))
     const turnsAll = withLive(await read($, history), running)
     const go = (to: Tab) => () => void update($, tab, () => to)
     // The engine's own list is read as the tab opens, so a helper this module missed shows too.
@@ -1867,6 +1992,8 @@ export const register: Register = on => {
                 bring: key => fire($, 'bringing History', async () => $.ui.toast(await bringFrom($, key))),
                 keep: () => fire($, 'keeping brought History', async () => $.ui.toast(await keepBrought($))),
                 unbring: () => fire($, 'taking brought History back', async () => $.ui.toast(await unbring($))),
+                restoreOf: (step, turn) => restoreStateOf(step, turn, held, busy),
+                restore: (step, turn, sure) => fire($, 'restoring a file', () => restoreFile($, turn.id, step.path, sure)),
               }, await $.clock.now(), e.props.bodyColumns, running?.id ?? null, await read($, ignored), await read($, elsewhere), await read($, brought))}
         </Box>
       </Box>

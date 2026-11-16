@@ -184,6 +184,16 @@ export function changeStep(path: string, root: string, before: string, after: st
   return { ...step({ id, path: normPath(path), rel: relHere(root, bound, normPath(path)), tool: 'Bash', note, line: null, at }, before, after), status: 'ok' }
 }
 
+/**
+ * A file the person put back as it was before a turn, as a step: the diff from its text then
+ * (null: it was gone) to the text restored. Its turn keeps a copy of the text replaced, so the
+ * restore can itself be undone.
+ */
+export function restoreStep(path: string, root: string, current: string | null, restored: string, from: string, at: number, id: string, bound = root): Step {
+  const note = `restored to before "${firstLine(from, 60)}"`
+  return { ...step({ id, path: normPath(path), rel: relHere(root, bound, normPath(path)), tool: 'Restore', note, line: null, at }, current ?? '', restored), status: 'ok' }
+}
+
 /** What `next(e)` of a tool call resolved to, as a step status. */
 export function outcomeOf(result: unknown): StepStatus {
   if (!result || typeof result !== 'object') return 'ok'

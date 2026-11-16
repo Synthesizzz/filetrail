@@ -115,6 +115,8 @@ export function world(on: any, { files = {}, stored = {}, now = 1_800_000_000_00
     return { value: kids.map(([name, kind]) => ({ name, kind, size: 0, mtimeMs: 0, isLink: false })) }
   })
   const ran: string[][] = []
+  /** Blobs git keeps (Restore's copies), by id. */
+  const blobs = new Map<string, string>()
   /** Each run's env, in step with `ran` (undefined when it set none). */
   const envs: (Record<string, string> | undefined)[] = []
   on('process.run', (_$: any, e: any) => {
@@ -131,6 +133,13 @@ export function world(on: any, { files = {}, stored = {}, now = 1_800_000_000_00
       return end ? { value: { exitCode: end.exitCode, stdout: '', stderr: end.stderr ?? '', isStdoutTruncated: false, isStderrTruncated: false } } : out('')
     }
     if (!git) return out('', 128)
+    // The repo's object store, for Restore's copies: hash-object keeps stdin, cat-file gives it back.
+    if (argv[1] === 'hash-object') {
+      const id = (blobs.size + 1).toString(16).padStart(40, '0')
+      blobs.set(id, e.init?.stdin ?? '')
+      return out(`${id}\n`)
+    }
+    if (argv[1] === 'cat-file') return blobs.has(argv[3]!) ? out(blobs.get(argv[3]!)!) : out('', 128)
     // `rev-parse HEAD` answers the commit a test sets; asked for the common dir as well, that and the
     // top on two lines (the common dir a test sets, else the top's .git); any other rev-parse is the top.
     if (argv[1] === 'rev-parse' && argv.includes('--git-common-dir')) return out(`${git.common ?? `${git.top}/.git`}\n${git.top}\n`)
@@ -160,7 +169,7 @@ export function world(on: any, { files = {}, stored = {}, now = 1_800_000_000_00
     copies.push({ text: e.text, surface: e.surface })
     return { value: { isCopied: true } }
   })
-  return { history, states, store, clock, lists, ran, envs, scrolls, logs, writes, fills, toasts, opens, closes, copies, listed, agents }
+  return { history, states, store, clock, lists, ran, envs, blobs, scrolls, logs, writes, fills, toasts, opens, closes, copies, listed, agents }
 }
 
 /** Text with the non-breaking spaces the mod draws (indents, diff lines, narrow ones in a row) read as plain ones. */

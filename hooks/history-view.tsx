@@ -7,6 +7,7 @@ import type { Blocked, Brought, DiffLine, HistoryView, Step, Turn } from '../typ
 import { KIND_LABEL } from './blocked'
 import { EDIT_TOOLS } from './history'
 import type { Elsewhere } from './history'
+import type { RestoreState } from './snapshots'
 import { formatBytes } from './image'
 import { SELECTED_BG, TONE_SHIMMER } from './files-view'
 import { clip, clipCells, clockOf, dayLabel, formatAt, gapMinutes, gapText, keepIndent, NARROW_COLUMNS, NBSP, splitPath, WIDE_COLUMNS, wrapLines } from './paths'
@@ -201,6 +202,10 @@ export type HistoryActions = {
   keep?: () => void
   /** Takes the brought History back off. */
   unbring?: () => void
+  /** What the step's file offers to restore (see RestoreState); absent: nothing. */
+  restoreOf?: (step: Step, turn: Turn) => RestoreState
+  /** Puts the step's file back as it was before its turn; `sure` goes on past a file changed since. */
+  restore?: (step: Step, turn: Turn, sure: boolean) => void
 }
 
 /** How History fits the pane: narrow (filename-first, shorter titles), normal, or wide (list and diff side by side). */
@@ -541,7 +546,9 @@ function stepper(
             : <Button key="file-filter" plain onPress={() => set({ turn: null, file: step.path, step: 0 })}>{step.rel}</Button>}
           <Button key="reveal" label="Show in Files" hotkey="o" dimColor onPress={() => (turn.from ? actions.reveal(step.path, step.rel) : actions.reveal(step.path))} />
           <Button key="view-file" label="View file" hotkey="v" dimColor onPress={() => (turn.from ? actions.view(step.path, step.line, step.rel) : actions.view(step.path, step.line))} />
+          {restoreButton(els, step, turn, actions)}
         </Box>
+        {restoreNote(els, step, turn, actions)}
         <Box key="meta" flexDirection="row" flexWrap="wrap" gap={2}>
           <Text dimColor>{step.tool}{step.note ? ` · ${step.note}` : ''}{step.line !== null ? ` · line ${step.line}` : ''}{view.file !== null ? ` · ${formatAt(turn.at, now)}` : ''}{turn.from ? ` · from ${lastPart(turn.from)}` : ''}</Text>
           <Text color="success">+{step.add}</Text>
@@ -561,6 +568,30 @@ function stepper(
         <Button key="ask" label="Ask Claude" hotkey="a" dimColor onPress={() => actions.ask(step, turn)} />
       </Box>
       {view.file === null ? blockedSection(els, turn) : null}
+    </Box>
+  )
+}
+
+/** The step card's Restore button, when its file has a copy from before the turn. */
+function restoreButton(els: Els, step: Step, turn: Turn, actions: HistoryActions) {
+  const { Button } = els
+  const state = actions.restoreOf?.(step, turn)
+  if (!state || state.kind !== 'ready' || !actions.restore) return null
+  return <Button key="restore" label="Restore before this turn" dimColor onPress={() => actions.restore!(step, turn, false)} />
+}
+
+/** Under the file row: that the turn made the file, or a held restore's note (with Restore anyway when it can go on). */
+function restoreNote(els: Els, step: Step, turn: Turn, actions: HistoryActions) {
+  const { Box, Text, Button } = els
+  const state = actions.restoreOf?.(step, turn)
+  if (!state) return null
+  if (state.kind === 'created') return <Text key="restore-created" dimColor>Created in this turn: nothing to restore. Show in Files to delete it yourself.</Text>
+  if (state.kind === 'gone') return <Text key="restore-gone" color="warning" wrap="wrap">{state.note}</Text>
+  if (state.kind !== 'confirm' || !actions.restore) return null
+  return (
+    <Box key="restore-confirm" flexDirection="row" flexWrap="wrap" gap={2}>
+      <Text color="warning" wrap="wrap">{state.note} Restoring replaces that too.</Text>
+      <Button key="restore-anyway" label="Restore anyway" onPress={() => actions.restore!(step, turn, true)} />
     </Box>
   )
 }
