@@ -2,7 +2,7 @@ import { expect, test } from './kit'
 
 import type { Turn } from '../types'
 import { pageOf, pageText, PAGE_LINES, refusal } from '../hooks/preview'
-import { DONE, KEY, PANE, START, hasText, pressRow, world } from './world'
+import { DONE, KEY, PANE, START, doubleClick, hasText, pressRow, world } from './world'
 
 const lines = (n: number) => Array.from({ length: n }, (_, i) => `const x${i + 1} = ${i + 1}`).join('\n') + '\n'
 const DIRS: Record<string, [string, 'file' | 'dir'][]> = {
@@ -16,11 +16,6 @@ const FILES: Record<string, string> = {
 const rowKey = (path: string) => `row-${path.toLowerCase()}`
 const README = rowKey('C:/work/demo/README.md')
 const LONG = rowKey('C:/work/demo/long.ts')
-
-async function doubleClick(ui: any, key: string) {
-  await ui.pointer({ type: 'down', x: 3, y: 0, button: 'left', in: key })
-  await ui.pointer({ type: 'down', x: 3, y: 0, button: 'left', in: key })
-}
 
 test('refusal, pageOf and pageText', () => {
   expect(refusal('plain text')).toBe(null)

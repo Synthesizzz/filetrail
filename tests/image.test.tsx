@@ -1,7 +1,7 @@
 import { expect, test } from './kit'
 
 import { describeImage, dimensionsOf, formatBytes, imageKind, imageSvg, MAX_DRAW_BYTES } from '../hooks/image'
-import { PANE, START, hasText, plain, world } from './world'
+import { PANE, START, doubleClick, hasText, plain, world } from './world'
 
 /** Bytes as the base64 the engine hands back. */
 const b64 = (bytes: number[]) => btoa(bytes.map(c => String.fromCharCode(c)).join(''))
@@ -65,11 +65,6 @@ const rowKey = (name: string) => `row-c:/work/demo/${name}`
 
 /** The Svg that holds a picture: an Svg drops its key as a Text does, and the card's crab is an Svg too. */
 const pictureOf = async (ui: any) => (await ui.findAll({ type: 'Svg' })).find((s: any) => String(s.props?.source).includes('<image'))
-
-async function doubleClick(ui: any, key: string) {
-  await ui.pointer({ type: 'down', x: 3, y: 0, button: 'left', in: key })
-  await ui.pointer({ type: 'down', x: 3, y: 0, button: 'left', in: key })
-}
 
 const IMAGES = (): Record<string, string> => ({
   'C:\\work\\demo\\logo.png': png(640, 480),

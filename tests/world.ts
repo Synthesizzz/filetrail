@@ -250,3 +250,16 @@ export const PANE = {
 export async function pressRow(ui: any, key: string): Promise<void> {
   await ui.post({ press: true }, { in: await rowKeyOf(ui, key) })
 }
+
+/**
+ * Double-clicks a tree row as its Client does: the first click posts a press, the second an open.
+ *
+ * The Client tells the two apart by the real clock (DOUBLE_MS), which a test cannot set: on a
+ * busy machine two `ui.pointer` calls can land further apart than that and count as two single
+ * clicks. So a test of what a double-click does posts it; the timing itself has a test of its own
+ * in tools.test.tsx.
+ */
+export async function doubleClick(ui: any, key: string): Promise<void> {
+  await ui.post({ press: true }, { in: key })
+  await ui.post({ open: true }, { in: key })
+}

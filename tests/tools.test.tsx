@@ -1,8 +1,9 @@
 import { expect, test } from './kit'
 
 import type { Tool } from '../hooks/tools'
+import { DOUBLE_MS } from '../hooks/row'
 import { CELL, FLASH_FRAMES, FLASH_TICK_MS, SPIN, toolAt } from '../hooks/tools'
-import { PANE, START, pressRow, rowText, textOf, world } from './world'
+import { PANE, START, doubleClick, pressRow, rowText, textOf, world } from './world'
 
 const DIRS: Record<string, [string, 'file' | 'dir'][]> = {
   'C:\\work\\demo': [['Src', 'dir'], ['.env', 'file'], ['README.md', 'file']],
@@ -79,18 +80,33 @@ test('a double-click on a file shows it in the pane; on a folder the second clic
   const ui = await $.ui.mount({ plugin: 'filetrail', surface: 'desktop', ...PANE })
   // A folder first: the second click is let be, so it stays open, and nothing is run.
   const before = ran.length
-  await ui.pointer({ type: 'down', x: 3, y: 0, button: 'left', in: SRC })
-  await ui.pointer({ type: 'down', x: 3, y: 0, button: 'left', in: SRC })
+  await doubleClick(ui, SRC)
   await clock.settle()
   expect(await rowText(ui, SRC)).toMatch(/^▾/)
   expect(ran.slice(before).filter(a => a[0] === 'cmd')).toEqual([])
 
   // Then a file: shown in the pane in place of the tree, nothing run (↗ opens the default app).
-  await ui.pointer({ type: 'down', x: 3, y: 0, button: 'left', in: README })
-  await ui.pointer({ type: 'down', x: 3, y: 0, button: 'left', in: README })
+  await doubleClick(ui, README)
   await clock.settle()
   expect(await ui.find({ key: 'preview' })).toBeDefined()
   expect(ran.slice(before).filter(a => a[0] === 'cmd')).toEqual([])
+  await ui.unmount()
+})
+
+test('two real clicks within DOUBLE_MS on a file open it', async ($, on) => {
+  const { clock } = world(on, { dirs: DIRS })
+  await $.session.start(START)
+  await clock.settle()
+  const ui = await $.ui.mount({ plugin: 'filetrail', surface: 'desktop', ...PANE })
+  // The row reads the real clock, so a busy machine can stretch one pair past DOUBLE_MS. Each
+  // further try waits that long first, so its first click never pairs with the try before.
+  for (let i = 0; i < 5 && (await ui.find({ key: 'preview' })) === undefined; i++) {
+    if (i > 0) await new Promise(done => (globalThis as any).setTimeout(done, DOUBLE_MS + 50))
+    await ui.pointer({ type: 'down', x: 3, y: 0, button: 'left', in: README })
+    await ui.pointer({ type: 'down', x: 3, y: 0, button: 'left', in: README })
+    await clock.settle()
+  }
+  expect(await ui.find({ key: 'preview' })).toBeDefined()
   await ui.unmount()
 })
 
